@@ -31,7 +31,7 @@ percent-encoding.workspace = true
 sha2.workspace = true
 # Picked images' sizes and types (`picker.rs`).
 imagesize.workspace = true
-# Animated GIF and WebP frames for the native backends (`image/animation.rs`).
+# Animated GIF and WebP frames for the native backends (`image/animation/mod.rs`).
 image = { workspace = true, optional = true }
 # A GIF's first frame for the SVG layer budget (`svg/layers.rs`).
 gif = { workspace = true, optional = true }
