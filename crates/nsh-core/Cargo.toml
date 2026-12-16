@@ -43,7 +43,12 @@ wuff.workspace = true
 # Fonts' family names (`text::font_family`).
 skrifa.workspace = true
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+crabby-avif = { workspace = true, optional = true }
+
 [features]
+# Native AVIF decoder. See docs/dev/images.md for the dav1d SDK.
+avif = ["animation-gif", "dep:crabby-avif"]
 # SVG images for the native backends (`svg`: sniffing, sizes and rasters with
 # resvg). The web runtime leaves it off: the browser draws SVG itself.
 svg = ["dep:resvg", "dep:flate2", "dep:gif", "dep:simplecss"]

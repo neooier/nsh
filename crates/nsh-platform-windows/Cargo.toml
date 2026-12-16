@@ -69,6 +69,9 @@ net = ["nsh-core/loader", "nsh-engine/net"]
 # message naming the feature.
 webp = ["nsh-core/animation", "image/webp"]
 
+# Native AVIF on Windows and Linux, off by default.
+avif = ["nsh-core/avif"]
+
 [dependencies]
 log.workspace = true
 

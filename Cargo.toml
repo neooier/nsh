@@ -130,6 +130,7 @@ plist = "1.7"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # The manifests of Android libraries (AARs) `nsh package` merges (`nsh-cli`).
 quick-xml = { version = "0.42", default-features = false }
+crabby-avif = { git = "https://github.com/webmproject/CrabbyAvif", rev = "36b739fff31a6ae38d51cc0e74093a735c7a78f6", default-features = false, features = ["dav1d"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

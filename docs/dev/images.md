@@ -1,5 +1,34 @@
 # Images
 
+## Optional AVIF SDK
+
+The opt-in `avif` feature uses the pinned CrabbyAvif Rust API with dav1d on
+Windows and Linux. The default features do not link either library. For native
+x64 or ARM64 builds use [uv](https://docs.astral.sh/uv/), Rust and a C compiler.
+Windows needs MSVC Build Tools (also clang-cl on ARM64). Linux needs pkg-config
+and, on x64, NASM 2.14 or newer. The helper provisions the remaining tools in
+an isolated Python environment and checks the source and Windows NASM archives
+against their SHA-256 hashes. Run at the root of the checkout.
+
+```sh
+uv run scripts/avif.py test --locked -p nsh-core --lib --features avif,animation image::animation
+uv run --offline scripts/avif.py test --offline --locked -p nsh-core --lib --features avif,animation image::animation
+```
+
+The second invocation reuses the cached tools, source and Cargo packages. The
+static archive, headers and pkg-config file live under `.nsh/avif/<host>/<revision>`.
+The script sets PATH, PKG_CONFIG_PATH and LIBCLANG_PATH only for the child build.
+With a system dav1d development package and libclang already installed, Cargo
+can also build directly. Distribute dav1d's COPYING (included in the SDK) and
+CrabbyAvif's LICENSE with the application.
+
+Release constraint: Cargo strips Git sources when packaging for crates.io.
+The pinned upstream revision needs a registry release or an approved vendored
+distribution before publishing nsh-core. Do not substitute an unrelated package
+with the same name.
+
+## Image loading
+
 - **Images**: background NSURLSession / file read → ImageIO downsampling decode at the view's pixel size → `NSCache` (purged under memory pressure);
   requests for the same key are coalesced and downloads nobody waits for are cancelled (Android: HttpURLConnection / APK assets →
   `BitmapFactory` power-of-two sampling, same coalescing; downloads and file and asset reads run on threads of their own

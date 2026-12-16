@@ -68,6 +68,9 @@ svg = ["nsh-core/svg"]
 # HTTP: `fetch` and remote images (ureq, rustls).
 net = ["nsh-core/loader", "nsh-engine/net"]
 
+# Native AVIF on Windows and Linux, off by default.
+avif = ["nsh-core/avif"]
+
 [dependencies]
 log.workspace = true
 
