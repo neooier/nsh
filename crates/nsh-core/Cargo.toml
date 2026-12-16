@@ -13,6 +13,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+crabby-avif = { git = "https://github.com/webmproject/CrabbyAvif", rev = "36b739fff31a6ae38d51cc0e74093a735c7a78f6", default-features = false, features = ["dav1d"], optional = true }
 unicode-linebreak.workspace = true
 unicode-properties.workspace = true
 rustc-hash.workspace = true
@@ -44,6 +45,7 @@ wuff.workspace = true
 skrifa.workspace = true
 
 [features]
+avif = ["animation-gif", "dep:crabby-avif"]
 # SVG images for the native backends (`svg`: sniffing, sizes and rasters with
 # resvg). The web runtime leaves it off: the browser draws SVG itself.
 svg = ["dep:resvg", "dep:flate2", "dep:gif", "dep:simplecss"]

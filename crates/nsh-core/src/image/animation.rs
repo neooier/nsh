@@ -1,9 +1,10 @@
-//! Animated GIF and WebP for the backends that decode with the `image`
+//! Animated GIF, WebP and optional AVIF for the backends that decode with the `image`
 //! crate (Windows, Linux, GPUI; ImageIO and the system decoders play the
 //! others). WebP needs the feature `animation`: with `animation-gif` alone
 //! [`format`] tells no WebP, and image-webp is not linked.
 //!
-//! [`decode`] reads every frame at the size the view shows it. An
+//! With `avif`, streams read AVIF timing from the container and decode on demand.
+//! For GIF and WebP, [`decode`] reads every frame at the size the view shows it. An
 //! animation whose frames fit [`MAX_CACHED_BYTES`] keeps them all decoded.
 //! A larger one, such as a screen recording shown enlarged, keeps its
 //! encoded bytes and streams: while it plays, a worker decodes its frames in
@@ -28,6 +29,9 @@ use std::{
 };
 
 use image::{AnimationDecoder, ImageFormat, RgbaImage, metadata::LoopCount};
+
+#[cfg(feature = "avif")]
+mod avif;
 
 /// Frames of an animated image decoded at most (as iOS; longer ones stop
 /// at the last of them).
@@ -55,6 +59,10 @@ const IDLE: Duration = Duration::from_secs(2);
 /// The container `bytes` start with, if it may hold an animation this
 /// runtime decodes (a WebP only with the feature `animation`).
 pub fn format(bytes: &[u8]) -> Option<ImageFormat> {
+    #[cfg(feature = "avif")]
+    if avif::matches(bytes) {
+        return Some(ImageFormat::Avif);
+    }
     if bytes.starts_with(b"GIF8") {
         Some(ImageFormat::Gif)
     } else if cfg!(feature = "animation")
@@ -198,11 +206,12 @@ impl<F: Clone + Send + 'static> Animation<F> {
     }
 }
 
-/// Decodes the frames of a GIF or WebP `bytes` ([`format`]), their longest
+/// Decodes the frames of a GIF, WebP or AVIF `bytes` ([`format`]), their longest
 /// side at most `longest` pixels (0: their own), each made what the backend
 /// draws by `convert`. `None` when it is a still WebP. `stream`: an
 /// animation over [`MAX_CACHED_BYTES`] may stream ([`Animation::frame`]);
-/// without it, it decodes as small as its frames fit.
+/// without it, it decodes as small as its frames fit. AVIF sequences always
+/// use indexed playback when streaming is enabled.
 pub fn decode<F: Clone + Send + 'static>(
     bytes: &[u8],
     format: ImageFormat,
@@ -210,6 +219,10 @@ pub fn decode<F: Clone + Send + 'static>(
     stream: bool,
     convert: fn(RgbaImage) -> F,
 ) -> Result<Option<Decoded<F>>, String> {
+    #[cfg(feature = "avif")]
+    if format == ImageFormat::Avif {
+        return avif::decode(bytes, longest, stream, convert).map(Some);
+    }
     let Some((frames, plays)) = open(bytes, format)? else {
         return Ok(None);
     };
@@ -398,6 +411,16 @@ impl<F: Clone + Send + 'static> Stream<F> {
         let mut s = shared.lock();
         s.wanted = index;
         s.asked = true;
+        // An indexed seek may land just before the ready queue. Avoid
+        // waiting for a missing target behind frames that depend on it.
+        #[cfg(feature = "avif")]
+        if shared.source.format == ImageFormat::Avif && s.shown.0 != index {
+            if let Some(pos) = s.ready.iter().position(|(at, _)| *at == index) {
+                s.ready.drain(..pos);
+            } else {
+                s.ready.clear();
+            }
+        }
         // Frames the timeline passed (it skips frames when behind) go; the
         // one asked for shows once decoded.
         while let Some(&(at, _)) = s.ready.front() {
@@ -454,8 +477,17 @@ impl<F> Drop for Running<F> {
 fn run<F: Clone + Send + 'static>(running: Running<F>) {
     let shared = &running.0;
     let source = &shared.source;
-    // The decoder and the index of the frame it reads next.
+    // A decoder belongs to one worker. No native handles cross threads.
     let mut decoder: Option<(image::Frames<'static>, usize)> = None;
+    #[cfg(feature = "avif")]
+    let mut indexed = None;
+    let mut frame_at = |index| {
+        #[cfg(feature = "avif")]
+        if source.format == ImageFormat::Avif {
+            return avif::read(&mut indexed, source, index);
+        }
+        read(&mut decoder, source, index)
+    };
     loop {
         let next = {
             let mut s = shared.lock();
@@ -482,7 +514,7 @@ fn run<F: Clone + Send + 'static>(running: Running<F>) {
                 }
             }
         };
-        let frame = match read(&mut decoder, source, next) {
+        let frame = match frame_at(next) {
             Ok(frame) => frame,
             Err(e) => {
                 log::debug!("image: animation stream ended: {e}");

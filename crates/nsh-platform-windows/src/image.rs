@@ -432,7 +432,7 @@ fn frame(rgba: image::RgbaImage) -> Arc<Frame> {
     Frame::new(Pixels::from_rgba(rgba))
 }
 
-/// Decodes the frames of a GIF or WebP at `longest` ([`animation::decode`]:
+/// Decodes the frames of a GIF, WebP or AVIF at `longest` ([`animation::decode`]:
 /// kept decoded, or streamed when too large to keep); `None` when it is a
 /// still image.
 fn animation(
@@ -544,8 +544,18 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Picture, String> {
     if nsh_core::svg::sniff(bytes) {
         return decode_svg(bytes, longest);
     }
+    let format = animation::format(bytes);
+    #[cfg(feature = "avif")]
+    if let Some(image::ImageFormat::Avif) = format {
+        let mut picture =
+            animation(bytes, image::ImageFormat::Avif, longest)?.ok_or("no AVIF image")?;
+        if target.frames == Frames::First {
+            picture.animation = None;
+        }
+        return Ok(picture);
+    }
     if target.frames == Frames::All
-        && let Some(format) = animation::format(bytes)
+        && let Some(format) = format
     {
         match animation(bytes, format, longest) {
             Ok(Some(picture)) => return Ok(picture),
@@ -2389,6 +2399,27 @@ mod tests {
         assert_eq!(t.advance(&delays, 1, 900_000), (false, false));
         // One frame never plays.
         assert_eq!(Timeline::default().advance(&[100], 0, 0), (false, false));
+    }
+
+    #[cfg(feature = "avif")]
+    #[test]
+    fn avif_first_frame_and_playback() {
+        let bytes = include_bytes!("../../nsh-core/src/image/animation/fixtures/alpha.avif");
+        let picture = decoded(bytes, 0).unwrap();
+        assert_eq!(picture.animation.as_ref().unwrap().len(), 3);
+        let first = decode(
+            bytes,
+            &Target {
+                natural: Natural::of(bytes),
+                longest: 0,
+                frames: Frames::First,
+            },
+        )
+        .unwrap();
+        assert!(first.animation.is_none());
+        assert_eq!(first.frame.pixels.data, picture.frame.pixels.data);
+        let bgra = &first.frame.pixels.data[..4];
+        assert!(bgra[0] < 10 && bgra[1] < 10 && bgra[2].abs_diff(bgra[3]) <= 3);
     }
 
     #[test]

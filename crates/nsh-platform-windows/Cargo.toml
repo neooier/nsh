@@ -68,6 +68,7 @@ net = ["nsh-core/loader", "nsh-engine/net"]
 # and an animation shows its first frame; elsewhere the load fails with a
 # message naming the feature.
 webp = ["nsh-core/animation", "image/webp"]
+avif = ["nsh-core/avif"]
 
 [dependencies]
 log.workspace = true
