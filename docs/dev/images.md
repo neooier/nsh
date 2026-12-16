@@ -36,6 +36,15 @@
   resolves, never JS) and keep the downloaded bytes in a data cache (32 MB) until a view
   decodes them; the terminal answers them as Linux does (`nsh-platform-tui` `image.rs`, `docs/dev/tui.md`). Android `ImageBox` draws its borders above the
   image (as Core Animation's layer border).
+- **Animation decoders** (`nsh-core/src/image/animation/`). The platform supplies the
+  pixel conversion and playback clock. The loader and each stream worker open their own
+  decoder over borrowed bytes. The adapter in `codecs/image_rs.rs` detects GIF and WebP,
+  normalizes their different loop counts and yields composited frames with delays.
+  Frame count and canvas size can be discovered during the initial scan. For a seek,
+  `decoder.rs` advances a sequential codec through intervening frames, rewinding it
+  first when necessary. An indexed codec positions the next read directly. The worker in
+  `stream.rs` asks for a frame by number and knows neither the file format's seek rules
+  nor its repeat convention. Cache and worker limits live in `budget.rs`.
 - **Loading and memory** (`nsh_core::image`, the design in `image-loading-design.md`; Linux, Windows, macOS, the terminal and
   GPUI: iOS and Android keep their own loaders, above). One loader per process (`image::loader`) reads every view's, canvas's, `getSize` / `prefetch`'s and `element::svg`'s bytes: a
   `Location` (`http(s)`, a file, `asset:/` by the surface's `AssetBase` — the dev server, a directory, or
