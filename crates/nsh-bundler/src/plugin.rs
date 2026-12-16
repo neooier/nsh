@@ -186,7 +186,9 @@ pub(crate) const I18N_MODULE: &str = "virtual:nsh-i18n";
 const I18N_ID: &str = "\0nsh-i18n";
 
 /// File types imported as image assets.
-pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic", "svg"];
+pub(crate) const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "avifs", "svg",
+];
 
 /// File types imported as audio: the formats `Sound` and `AudioPlayer`
 /// play on every platform (`docs/dev/audio-design.md`).
@@ -1363,6 +1365,37 @@ mod tests {
         let error = try_bundle(&dir).expect_err("a bare name fails").to_string();
         assert!(error.contains("by a relative path"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn avif_imports_ship_with_dimensions_without_a_pixel_decoder() {
+        for (name, data) in [
+            (
+                "still.avif",
+                &include_bytes!("../../nsh-core/src/image/animation/fixtures/still.avif")[..],
+            ),
+            (
+                "clip.avifs",
+                &include_bytes!("../../nsh-core/src/image/animation/fixtures/sequence.avif")[..],
+            ),
+        ] {
+            let dir = app(name, name, &[]);
+            std::fs::write(dir.join("img").join(name), data).unwrap();
+            let bundle = bundled(&dir);
+            assert_eq!(assets(&bundle), [format!("img/{name}")]);
+            let size = imagesize::blob_size(data).unwrap();
+            assert!(
+                bundle.code.contains(&format!("width: {}", size.width)),
+                "{}",
+                bundle.code
+            );
+            assert!(
+                bundle.code.contains(&format!("height: {}", size.height)),
+                "{}",
+                bundle.code
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

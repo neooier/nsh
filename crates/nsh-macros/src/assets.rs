@@ -15,7 +15,7 @@ use syn::LitStr;
 
 /// File types whose natural size an image asset carries (as the bundler's
 /// image imports).
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic"];
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "avifs"];
 
 /// SVG images: their natural size is their root's `width` and `height`
 /// (else their `viewBox`'s), in points, at any density.
@@ -763,6 +763,24 @@ mod tests {
         let out = expand(&dir, "odd@infx.png");
         assert!(out.contains(&size("40f32", "30f32")), "{out}");
         assert!(out.contains("scales : & [1f32 , 2f32]"), "{out}");
+    }
+
+    #[test]
+    fn avif_assets_carry_their_size() {
+        let dir = crate_assets("avif");
+        for name in ["icon@2x.avif", "icon@2x.avifs"] {
+            std::fs::write(
+                dir.join(name),
+                include_bytes!("../../nsh-core/src/image/animation/fixtures/still.avif"),
+            )
+            .unwrap();
+            let out = code(asset_in(&dir, "app", lit(name)).unwrap());
+            assert!(
+                out.contains("Points(16f32)") && out.contains("Points(12f32)"),
+                "{out}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub struct FileAsset {
 /// What an [`AssetFile`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetKind {
-    /// An image (`png`, `jpg`, `jpeg`, `gif`, `webp`, `heic`).
+    /// An image (`png`, `jpg`, `jpeg`, `gif`, `webp`, `heic`, `avif`, `avifs`).
     Image,
     /// A font (`ttf`, `otf`), registered before the first render.
     Font,

@@ -1240,6 +1240,7 @@ fn mime_of(name: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("avif" | "avifs") => "image/avif",
         Some("heic") => "image/heic",
         Some("svg") => "image/svg+xml",
         Some("txt") => "text/plain",

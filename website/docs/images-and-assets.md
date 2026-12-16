@@ -49,7 +49,7 @@ import logo from "./assets/logo@2x.png";
 logo; // { url: "asset:/assets/logo@2x.png", size: { width: 64, height: 64 } }
 ```
 
-Supported files: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.heic`, and `.svg` ([SVG images](#svg-images)).
+Supported files: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.heic`, `.avif`, `.avifs`, and `.svg` ([SVG images](#svg-images)).
 
 **Sizes are in points.** An `@2x` or `@3x` suffix in the file name says the file has 2 or 3 pixels per point, so `logo@2x.png` at 128×128 pixels is a 64×64 point asset. The number is written as a plain positive decimal (`@1.5x`, `@2.5x`); any other form is treated as no density suffix. Without a valid suffix, one pixel is one point. A file named with a suffix is the one that shows; a file named without one shows its [pixel-density variants](#pixel-densities) when it has them.
 
@@ -299,6 +299,8 @@ image(cover).blur_radius(px(16.0)).absolute().inset_0()
 ```
 
 ## Animated images
+
+On Windows or Linux, enable the optional `avif` Cargo feature on the platform crate for SDR AVIF stills and sequences. Use the same `Image` component for an imported file, a URL or inline data. Sequences longer than 600 frames or too large for playback show the first frame if it fits. On Windows, hosts built with the default features use the installed codecs for still images.
 
 Animated GIF, WebP and APNG files play automatically, as assets or from URLs. They take the same styles, `objectFit` included; a tinted animated image shows its first frame on iOS.
 

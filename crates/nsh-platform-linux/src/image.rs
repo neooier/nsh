@@ -205,7 +205,7 @@ fn texture(rgba: image::RgbaImage) -> gdk::Texture {
     .upcast()
 }
 
-/// Decodes the frames of a GIF or WebP at `longest` ([`animation::decode`]:
+/// Decodes the frames of a GIF, WebP or AVIF at `longest` ([`animation::decode`]:
 /// kept decoded, or streamed when too large to keep); `None` when it is a
 /// still image.
 fn animation(
@@ -262,8 +262,20 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Picture, String> {
         return decode_svg(bytes, target.longest);
     }
     let longest = target.longest;
+    let format = animation::format(bytes);
+    #[cfg(feature = "avif")]
+    if format == Some(image::ImageFormat::Avif) {
+        let mut picture =
+            animation(bytes, image::ImageFormat::Avif, longest)?.ok_or("no AVIF image")?;
+        if target.frames == Frames::First {
+            picture.animation = None;
+        }
+        return Ok(picture);
+    }
     if target.frames == Frames::All
-        && let Some(format) = animation::format(bytes)
+        && let Some(format) = format
+        // Cargo can enable the core codec through a different backend.
+        && format != image::ImageFormat::Avif
     {
         match animation(bytes, format, longest) {
             Ok(Some(picture)) => return Ok(picture),
@@ -680,10 +692,69 @@ impl Timeline {
     }
 }
 
+#[cfg(feature = "avif")]
+struct IndexedPlayback {
+    cursor: animation::Playback<gdk::Texture>,
+    token: u64,
+    elapsed: Duration,
+    last: Option<i64>,
+}
+
+#[cfg(feature = "avif")]
+impl IndexedPlayback {
+    fn new(view: &NshView, animation: &Animation<gdk::Texture>) -> Option<Self> {
+        let token = next_id();
+        let weak: glib::SendWeakRef<NshView> = view.downgrade().into();
+        let cursor = animation.playback(move || {
+            let weak = weak.clone();
+            glib::idle_add_once(move || {
+                let Some(view) = weak.upgrade() else { return };
+                let mut s = view.state_mut();
+                let Some(p) = s.image.as_mut().and_then(|i| i.playback.as_mut()) else {
+                    return;
+                };
+                let Some(indexed) = p.indexed.as_mut() else {
+                    return;
+                };
+                if indexed.token != token || indexed.last.is_none() {
+                    return;
+                }
+                let old = indexed.cursor.frame();
+                if indexed.advance().is_none()
+                    && let Some(timer) = p.timer.take()
+                {
+                    timer.remove();
+                }
+                let changed = old != indexed.cursor.frame();
+                drop(s);
+                if changed {
+                    view.changed();
+                }
+            });
+        })?;
+        Some(Self {
+            cursor,
+            token,
+            elapsed: Duration::ZERO,
+            last: None,
+        })
+    }
+
+    fn advance(&mut self) -> Option<Duration> {
+        let now = glib::monotonic_time();
+        if let Some(last) = self.last.replace(now) {
+            self.elapsed += Duration::from_micros((now - last) as u64);
+        }
+        self.cursor.advance(self.elapsed)
+    }
+}
+
 /// An animation playing in a view.
 struct Playback {
     animation: Arc<Animation<gdk::Texture>>,
     timeline: Timeline,
+    #[cfg(feature = "avif")]
+    indexed: Option<IndexedPlayback>,
     /// The timer of the next frame, while it plays.
     timer: Option<glib::SourceId>,
     /// Bumped per timer: a timer that is not the latest is stale.
@@ -693,6 +764,10 @@ struct Playback {
 impl Playback {
     /// The frame to draw.
     fn texture(&self) -> gdk::Texture {
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &self.indexed {
+            return indexed.cursor.frame();
+        }
         self.animation.frame(self.timeline.frame)
     }
 
@@ -701,12 +776,33 @@ impl Playback {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &mut self.indexed {
+            indexed.last = None;
+            indexed.cursor.pause();
+        }
         self.timeline.due = None;
     }
 
     /// Advances to now; schedules the next frame (for `view`) while it
     /// plays. Returns whether the frame changed.
     fn advance(&mut self, view: &NshView) -> bool {
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &mut self.indexed {
+            let old = indexed.cursor.frame();
+            if let Some(wait) = indexed.advance() {
+                let weak = view.downgrade();
+                self.serial += 1;
+                let serial = self.serial;
+                let wait = Duration::from_millis(wait.as_nanos().div_ceil(1_000_000) as u64);
+                self.timer = Some(glib::timeout_add_local_once(wait, move || {
+                    if let Some(view) = weak.upgrade() {
+                        step(&view, serial);
+                    }
+                }));
+            }
+            return old != indexed.cursor.frame();
+        }
         let now = glib::monotonic_time();
         let a = &self.animation;
         let (changed, running) = self.timeline.advance(&a.delays, a.plays, now);
@@ -1060,6 +1156,18 @@ pub(crate) fn resized(surface: &Surface, view: &NshView) {
         if let (Some(p), Some(animation)) = (image.playback.as_mut(), picture.animation.clone())
             && animation.len() == p.animation.len()
         {
+            #[cfg(feature = "avif")]
+            if let Some(previous) = &p.indexed {
+                let Some(mut next) = IndexedPlayback::new(&view, &animation) else {
+                    return;
+                };
+                next.elapsed = previous.elapsed;
+                if let Some(last) = previous.last {
+                    next.last = Some(last);
+                    next.advance();
+                }
+                p.indexed = Some(next);
+            }
             p.animation = animation;
         }
         image.image = Some(picture);
@@ -1136,6 +1244,8 @@ fn loaded(
                     old.pause();
                 }
                 image.playback = picture.animation.clone().map(|animation| Playback {
+                    #[cfg(feature = "avif")]
+                    indexed: IndexedPlayback::new(view, &animation),
                     animation,
                     timeline: Timeline::default(),
                     timer: None,
@@ -1888,6 +1998,27 @@ mod tests {
         assert!(needs_reload(724, 362));
         // Decoded for 2x, now at 1x: far past its pixels, reloads.
         assert!(needs_reload(362, 724));
+    }
+
+    #[cfg(feature = "avif")]
+    #[test]
+    fn avif_sequence_and_poster() {
+        let bytes = include_bytes!("../../nsh-core/src/image/animation/fixtures/sequence.avif");
+        let picture = decoded(bytes, 32).unwrap();
+        assert_eq!(picture.natural, Natural::Pixels(64, 48));
+        assert_eq!(picture.animation.as_ref().unwrap().len(), 6);
+        let poster = decode(
+            bytes,
+            &Target {
+                natural: Natural::of(bytes),
+                longest: 32,
+                frames: Frames::First,
+            },
+        )
+        .unwrap();
+        assert!(poster.animation.is_none());
+        assert_eq!(poster.texture.width(), 32);
+        assert_eq!(poster.texture.height(), 24);
     }
 
     #[test]

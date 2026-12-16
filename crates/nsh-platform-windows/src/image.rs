@@ -34,6 +34,10 @@
 //! source with a declared size) has its natural size scaled accordingly,
 //! as on iOS.
 //!
+//! With the opt-in AVIF decoder, each view advances its own indexed
+//! cursor, starting at first draw. A worker posts back to this UI thread
+//! when a requested frame is ready, including after the last timer.
+//!
 //! Animated GIF and WebP images decode every frame with
 //! [`nsh_core::image::animation`] (composited, with its delay, as browsers
 //! and iOS time them: under 20ms, 100ms; ones too large to keep decoded
@@ -432,7 +436,7 @@ fn frame(rgba: image::RgbaImage) -> Arc<Frame> {
     Frame::new(Pixels::from_rgba(rgba))
 }
 
-/// Decodes the frames of a GIF or WebP at `longest` ([`animation::decode`]:
+/// Decodes the frames of a GIF, WebP or AVIF at `longest` ([`animation::decode`]:
 /// kept decoded, or streamed when too large to keep); `None` when it is a
 /// still image.
 fn animation(
@@ -544,8 +548,20 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Picture, String> {
     if nsh_core::svg::sniff(bytes) {
         return decode_svg(bytes, longest);
     }
+    let format = animation::format(bytes);
+    #[cfg(feature = "avif")]
+    if let Some(image::ImageFormat::Avif) = format {
+        let mut picture =
+            animation(bytes, image::ImageFormat::Avif, longest)?.ok_or("no AVIF image")?;
+        if target.frames == Frames::First {
+            picture.animation = None;
+        }
+        return Ok(picture);
+    }
     if target.frames == Frames::All
-        && let Some(format) = animation::format(bytes)
+        && let Some(format) = format
+        // Cargo can enable the core codec through a different backend.
+        && format != image::ImageFormat::Avif
     {
         match animation(bytes, format, longest) {
             Ok(Some(picture)) => return Ok(picture),
@@ -1059,10 +1075,76 @@ unsafe extern "system" fn timer_proc(_: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
+#[cfg(feature = "avif")]
+struct IndexedPlayback {
+    cursor: animation::Playback<Arc<Frame>>,
+    // A new token per source and size bucket. A queued UI callback must
+    // never advance a replacement view, even if its node id was reused.
+    token: Arc<()>,
+    elapsed: Duration,
+    last: Option<Instant>,
+}
+
+#[cfg(feature = "avif")]
+impl IndexedPlayback {
+    fn new(animation: &Animation<Arc<Frame>>, owner: (u64, NodeId)) -> Option<Self> {
+        let ui = UiThread::current();
+        let token = Arc::new(());
+        let callback = token.clone();
+        let cursor = animation.playback(move || {
+            let token = callback.clone();
+            ui.invoke(move || indexed_ready(owner, token));
+        })?;
+        Some(Self {
+            cursor,
+            token,
+            elapsed: Duration::ZERO,
+            last: None,
+        })
+    }
+
+    fn advance(&mut self, now: Instant) -> Option<Duration> {
+        if let Some(last) = self.last.replace(now) {
+            self.elapsed += now.duration_since(last);
+        }
+        self.cursor.advance(self.elapsed)
+    }
+}
+
+#[cfg(feature = "avif")]
+fn indexed_ready(owner: (u64, NodeId), token: Arc<()>) {
+    let Some(view) = owner_view(owner) else {
+        return;
+    };
+    let mut s = view.state_mut();
+    let Some(p) = s.image.as_mut().and_then(|i| i.playback.as_mut()) else {
+        return;
+    };
+    let Some(indexed) = p.indexed.as_mut() else {
+        return;
+    };
+    if indexed.last.is_none() || !Arc::ptr_eq(&indexed.token, &token) {
+        return;
+    }
+    let old = indexed.cursor.frame();
+    if indexed.advance(Instant::now()).is_none()
+        && let Some(timer) = p.timer.take()
+    {
+        cancel(timer);
+    }
+    let changed = !Arc::ptr_eq(&old, &indexed.cursor.frame());
+    drop(s);
+    if changed {
+        view.changed();
+    }
+}
+
 /// An animation playing in a view.
 struct Playback {
     animation: Arc<Animation<Arc<Frame>>>,
     timeline: Timeline,
+    #[cfg(feature = "avif")]
+    indexed: Option<IndexedPlayback>,
     /// The timer of the next frame, while it plays.
     timer: Option<usize>,
     /// Bumped per timer: a timer that is not the latest is stale.
@@ -1074,8 +1156,10 @@ struct Playback {
 }
 
 impl Playback {
-    fn new(animation: Arc<Animation<Arc<Frame>>>) -> Playback {
+    fn new(animation: Arc<Animation<Arc<Frame>>>, _owner: (u64, NodeId)) -> Playback {
         Playback {
+            #[cfg(feature = "avif")]
+            indexed: IndexedPlayback::new(&animation, _owner),
             animation,
             timeline: Timeline::default(),
             timer: None,
@@ -1087,11 +1171,19 @@ impl Playback {
 
     /// The frame to draw.
     fn frame(&self) -> Arc<Frame> {
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &self.indexed {
+            return indexed.cursor.frame();
+        }
         self.animation.frame(self.timeline.frame)
     }
 
     /// True when it waits for nothing: no timer, not finished.
     fn paused(&self) -> bool {
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &self.indexed {
+            return indexed.last.is_none();
+        }
         let a = &self.animation;
         self.timer.is_none() && !self.timeline.finished(a.plays)
     }
@@ -1099,6 +1191,19 @@ impl Playback {
     /// Advances to now; schedules the next frame (for the view `owner`)
     /// while it plays. Returns whether the frame changed.
     fn advance(&mut self, owner: (u64, NodeId)) -> bool {
+        #[cfg(feature = "avif")]
+        if let Some(indexed) = &mut self.indexed {
+            let old = indexed.cursor.frame();
+            if let Some(wait) = indexed.advance(Instant::now()) {
+                self.serial += 1;
+                let serial = self.serial;
+                let ms = wait.as_nanos().div_ceil(1_000_000) as u64;
+                self.timer = after(Duration::from_millis(ms), move || step(owner, serial));
+                // Keep the visibility probe even while a decode is late.
+                return true;
+            }
+            return !Arc::ptr_eq(&old, &indexed.cursor.frame());
+        }
         let now = monotonic();
         let a = &self.animation;
         let (changed, running) = self.timeline.advance(&a.delays, a.plays, now);
@@ -1135,8 +1240,9 @@ fn resume(owner: (u64, NodeId)) {
     let mut s = view.state_mut();
     if let Some(p) = s.image.as_mut().and_then(|i| i.playback.as_mut()) {
         p.resuming.set(false);
-        if p.paused() {
-            p.advance(owner);
+        if p.paused() && p.advance(owner) {
+            drop(s);
+            view.changed();
         }
     }
 }
@@ -1161,6 +1267,11 @@ fn step(owner: (u64, NodeId), serial: u64) {
         if !p.drawn.get() {
             // Not drawn since the last frame: nobody sees it. It pauses
             // here, and drawing resumes it.
+            #[cfg(feature = "avif")]
+            if let Some(indexed) = &mut p.indexed {
+                indexed.last = None;
+                indexed.cursor.pause();
+            }
             p.timeline.due = None;
             return;
         }
@@ -1452,7 +1563,21 @@ pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
         // frames keeps the one playing (its frames are what draws).
         if let Some(p) = image.playback.as_mut() {
             match picture.animation.clone() {
-                Some(a) if a.len() == p.animation.len() => p.animation = a,
+                Some(a) if a.len() == p.animation.len() => {
+                    #[cfg(feature = "avif")]
+                    if let Some(previous) = &p.indexed {
+                        let Some(mut next) = IndexedPlayback::new(&a, image.owner) else {
+                            return;
+                        };
+                        next.elapsed = previous.elapsed;
+                        if let Some(last) = previous.last {
+                            next.last = Some(last);
+                            next.advance(Instant::now());
+                        }
+                        p.indexed = Some(next);
+                    }
+                    p.animation = a;
+                }
                 _ => return,
             }
         }
@@ -1498,10 +1623,16 @@ fn loaded(
             Ok((picture, lease)) => {
                 image.image = Some(picture.clone());
                 image.lease = lease.clone();
-                image.playback = picture.animation.clone().map(Playback::new);
                 let owner = image.owner;
+                image.playback = picture.animation.clone().map(|a| Playback::new(a, owner));
                 if let Some(p) = image.playback.as_mut() {
-                    p.advance(owner);
+                    #[cfg(feature = "avif")]
+                    let start = p.indexed.is_none();
+                    #[cfg(not(feature = "avif"))]
+                    let start = true;
+                    if start {
+                        p.advance(owner);
+                    }
                 }
                 let ms = image.options.fade_ms.unwrap_or(0.0);
                 image.alpha = 1.0;
@@ -1875,6 +2006,10 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         );
     }
     let Some(picture) = &image.image else { return };
+    let alpha = if fading { image.alpha } else { 1.0 };
+    if alpha <= 0.0 {
+        return;
+    }
     let frame = match &image.playback {
         Some(p) => {
             p.drawn.set(true);
@@ -1889,9 +2024,16 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         }
         None => picture.frame.clone(),
     };
-    let alpha = if fading { image.alpha } else { 1.0 };
-    if alpha <= 0.0 {
-        return;
+    #[cfg(feature = "avif")]
+    if image
+        .playback
+        .as_ref()
+        .is_some_and(|p| p.indexed.is_some() && p.animation.held_frames() > 1)
+        && frame.key.get().is_none()
+        && let Some(key) = picture.frame.key.get()
+    {
+        // Lazily filled indexed cache slots get their GPU charge on first draw.
+        let _ = frame.key.set(key.clone());
     }
     if alpha < 1.0 {
         cx.push_opacity(alpha);
@@ -2389,6 +2531,55 @@ mod tests {
         assert_eq!(t.advance(&delays, 1, 900_000), (false, false));
         // One frame never plays.
         assert_eq!(Timeline::default().advance(&[100], 0, 0), (false, false));
+    }
+
+    #[cfg(feature = "avif")]
+    #[test]
+    fn avif_clock_freezes_the_partial_frame_on_pause() {
+        let bytes = include_bytes!("../../nsh-core/src/image/animation/fixtures/vfr.avif");
+        let picture = decoded(bytes, 0).unwrap();
+        let animation = picture.animation.unwrap();
+        let mut indexed = IndexedPlayback {
+            cursor: animation.playback(|| {}).unwrap(),
+            token: Arc::new(()),
+            elapsed: Duration::ZERO,
+            last: None,
+        };
+        let start = Instant::now();
+        assert_eq!(indexed.advance(start), Some(Duration::from_millis(20)));
+        assert_eq!(
+            indexed.advance(start + Duration::from_millis(13)),
+            Some(Duration::from_millis(7))
+        );
+        indexed.last = None;
+        indexed.cursor.pause();
+        let resume = start + Duration::from_secs(300);
+        assert_eq!(indexed.advance(resume), Some(Duration::from_millis(7)));
+        assert_eq!(
+            indexed.advance(resume + Duration::from_millis(7)),
+            Some(Duration::from_millis(50))
+        );
+    }
+
+    #[cfg(feature = "avif")]
+    #[test]
+    fn avif_first_frame_and_playback() {
+        let bytes = include_bytes!("../../nsh-core/src/image/animation/fixtures/alpha.avif");
+        let picture = decoded(bytes, 0).unwrap();
+        assert_eq!(picture.animation.as_ref().unwrap().len(), 3);
+        let first = decode(
+            bytes,
+            &Target {
+                natural: Natural::of(bytes),
+                longest: 0,
+                frames: Frames::First,
+            },
+        )
+        .unwrap();
+        assert!(first.animation.is_none());
+        assert_eq!(first.frame.pixels.data, picture.frame.pixels.data);
+        let bgra = &first.frame.pixels.data[..4];
+        assert!(bgra[0] < 10 && bgra[1] < 10 && bgra[2].abs_diff(bgra[3]) <= 3);
     }
 
     #[test]

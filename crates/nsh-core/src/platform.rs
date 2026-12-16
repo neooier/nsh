@@ -2187,7 +2187,7 @@ pub fn content_type(path: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
-        Some("avif") => "image/avif",
+        Some("avif" | "avifs") => "image/avif",
         Some("svg") => "image/svg+xml",
         Some("ico") => "image/x-icon",
         Some("heic") => "image/heic",
@@ -2269,7 +2269,7 @@ pub fn file_mime_type(uri: &str) -> &'static str {
         "jpg" | "jpeg" | "jpe" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
-        "avif" => "image/avif",
+        "avif" | "avifs" => "image/avif",
         "heic" => "image/heic",
         "heif" => "image/heif",
         "svg" => "image/svg+xml",
@@ -2883,6 +2883,7 @@ mod tests {
 
     #[test]
     fn content_types_follow_the_extension_of_paths_and_asset_urls() {
+        assert_eq!(content_type("asset:/images/clip.avifs"), "image/avif");
         assert_eq!(
             content_type("dist/app.js"),
             "text/javascript; charset=utf-8"
@@ -2906,6 +2907,7 @@ mod tests {
 
     #[test]
     fn file_mime_types_come_from_the_name_alone() {
+        assert_eq!(file_mime_type("asset:/clip.AVIFS"), "image/avif");
         assert_eq!(file_mime_type("file:///tmp/a%20b.PNG"), "image/png");
         assert_eq!(file_mime_type("file:///tmp/%E4%B8%AD.jpeg"), "image/jpeg");
         assert_eq!(file_mime_type("/Users/me/Report.pdf"), "application/pdf");

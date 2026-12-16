@@ -246,7 +246,7 @@ fn scaled(size: (u32, u32), longest: u32) -> (u32, u32) {
     )
 }
 
-/// Decodes the frames of a GIF or WebP at `longest` ([`animation::decode`],
+/// Decodes the frames of a GIF, WebP or AVIF at `longest` ([`animation::decode`],
 /// kept decoded); `None` when it is a still image.
 fn animation(
     bytes: &[u8],
@@ -350,8 +350,28 @@ fn decode(bytes: &[u8], target: &Target) -> Result<Pixels, String> {
     if nsh_core::svg::sniff(bytes) {
         return decode_svg(bytes, longest);
     }
+    let format = animation::format(bytes);
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    if format == Some(image::ImageFormat::Avif) {
+        // A canvas only needs frame zero. The indexed path returns it
+        // without creating a worker or decoding the other frames.
+        if target.frames == Frames::First {
+            let d = animation::decode(bytes, image::ImageFormat::Avif, longest, true, bgra_frame)?
+                .ok_or("no AVIF image")?;
+            return Ok(Pixels::new(
+                vec![d.first],
+                Vec::new(),
+                0,
+                Natural::Pixels(d.natural.0, d.natural.1),
+            ));
+        }
+        return animation(bytes, image::ImageFormat::Avif, longest)?
+            .ok_or_else(|| "no AVIF image".into());
+    }
     if target.frames == Frames::All
-        && let Some(format) = animation::format(bytes)
+        && let Some(format) = format
+        // Cargo can enable the core codec through a different backend.
+        && format != image::ImageFormat::Avif
     {
         match animation(bytes, format, longest) {
             Ok(Some(pixels)) => return Ok(pixels),
@@ -2271,6 +2291,35 @@ mod tests {
         assert_eq!(t.advance(&delays, 1, 900_000), (false, false));
         // One frame never plays.
         assert_eq!(Timeline::default().advance(&[100], 0, 0), (false, false));
+    }
+
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    #[test]
+    fn avif_sequence_and_poster() {
+        let bytes = include_bytes!("../../../nsh-core/src/image/animation/fixtures/sequence.avif");
+        let all = decode(
+            bytes,
+            &Target {
+                natural: Natural::of(bytes),
+                longest: 32,
+                frames: Frames::All,
+            },
+        )
+        .unwrap();
+        assert_eq!(all.natural, Natural::Pixels(64, 48));
+        assert_eq!(all.image.frame_count(), 6);
+        assert_eq!(all.delays.len(), 6);
+        let poster = decode(
+            bytes,
+            &Target {
+                natural: Natural::of(bytes),
+                longest: 32,
+                frames: Frames::First,
+            },
+        )
+        .unwrap();
+        assert_eq!(poster.image.frame_count(), 1);
+        assert!(poster.delays.is_empty());
     }
 
     #[test]
