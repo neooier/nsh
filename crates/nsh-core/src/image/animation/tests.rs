@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use super::{
     budget::{release, reserve},
-    decoder::read,
     *,
 };
 
@@ -114,17 +113,10 @@ fn streamed_frames_match_decoded_ones() {
         .unwrap()
         .animation
         .unwrap();
-    let source = Source {
-        bytes: Arc::from(&bytes[..]),
-        format: ImageFormat::Gif,
-        longest: 32,
-        len: cached.len(),
-        convert: rgba,
-    };
-    let mut decoder = None;
+    let mut read = decoder::reader(&bytes, ImageFormat::Gif);
     // In order, after a loop, and from a frame before the decoder's.
     for index in (0..cached.len()).chain([0, 2, 1]) {
-        let frame = read(&mut decoder, &source, index).unwrap();
+        let frame = rgba(shrunk(read(index).unwrap().pixels, 32));
         assert_eq!(*frame, *cached.frame(index), "frame {index}");
     }
 }

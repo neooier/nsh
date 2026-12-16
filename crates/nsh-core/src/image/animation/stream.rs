@@ -9,7 +9,7 @@ use image::{ImageFormat, RgbaImage};
 
 use super::{
     budget::{AHEAD, release, reserve},
-    decoder::read,
+    decoder, shrunk,
 };
 
 /// A stream asked for no frame this long ends.
@@ -159,8 +159,7 @@ impl<F> Drop for Running<F> {
 fn run<F: Clone + Send + 'static>(running: Running<F>) {
     let shared = &running.0;
     let source = &shared.source;
-    // The decoder and the index of the frame it reads next.
-    let mut decoder: Option<(image::Frames<'static>, usize)> = None;
+    let mut read = decoder::reader(&source.bytes, source.format);
     loop {
         let next = {
             let mut s = shared.lock();
@@ -187,8 +186,8 @@ fn run<F: Clone + Send + 'static>(running: Running<F>) {
                 }
             }
         };
-        let frame = match read(&mut decoder, source, next) {
-            Ok(frame) => frame,
+        let frame = match read(next) {
+            Ok(frame) => (source.convert)(shrunk(frame.pixels, source.longest)),
             Err(e) => {
                 log::debug!("image: animation stream ended: {e}");
                 shared.lock().failed = true;

@@ -129,24 +129,26 @@ pub fn decode<F: Clone + Send + 'static>(
     stream: bool,
     convert: fn(RgbaImage) -> F,
 ) -> Result<Option<Decoded<F>>, String> {
-    let Some((frames, plays)) = open(bytes, format)? else {
+    let Some(mut decoder) = open(bytes, format)? else {
         return Ok(None);
     };
     let (mut kept, mut delays, mut total) = (Vec::new(), Vec::new(), 0usize);
     let mut natural = None;
     let mut over = false;
-    for frame in frames.take(MAX_FRAMES) {
-        let frame = match frame {
-            Ok(frame) => frame,
+    let plays = decoder.metadata().plays;
+    for _ in 0..MAX_FRAMES {
+        let frame = match decoder.next_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
             // A damaged frame ends the animation; what decoded plays.
             Err(e) if !delays.is_empty() => {
                 log::debug!("image: animation cut short: {e}");
                 break;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e),
         };
-        delays.push(frame_delay(frame.delay()));
-        let buffer = frame.into_buffer();
+        delays.push(frame.delay_ms);
+        let buffer = frame.pixels;
         natural.get_or_insert(buffer.dimensions());
         let (w, h) = scaled(buffer.dimensions(), longest);
         total += w as usize * h as usize * 4;
@@ -159,6 +161,7 @@ pub fn decode<F: Clone + Send + 'static>(
             kept.push(convert(shrunk(buffer, longest)));
         }
     }
+    drop(decoder);
     let natural = natural.ok_or("no frames")?;
     let first = kept[0].clone();
     if delays.len() < 2 {

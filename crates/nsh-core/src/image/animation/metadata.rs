@@ -1,6 +1,28 @@
 //! Output geometry and the legacy GIF/WebP delay policy.
 use image::RgbaImage;
 
+/// How a codec positions its next read, independent of whether the
+/// container knows all frame delays up front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AccessMode {
+    Sequential,
+    Indexed,
+}
+
+/// Known immediately after opening. A sequential codec can discover the
+/// canvas, delays and frame count as it reads.
+#[derive(Clone, Copy)]
+pub(super) struct Metadata {
+    pub(super) plays: u32,
+    pub(super) access: AccessMode,
+}
+
+/// A complete, composited frame with the codec's delay policy applied.
+pub(super) struct Frame {
+    pub(super) pixels: RgbaImage,
+    pub(super) delay_ms: u32,
+}
+
 /// The longest side a frame decodes at.
 const MAX_DIMENSION: u32 = 8192;
 
