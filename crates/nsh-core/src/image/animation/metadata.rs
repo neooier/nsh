@@ -24,7 +24,7 @@ pub(super) struct Frame {
 }
 
 /// The longest side a frame decodes at.
-const MAX_DIMENSION: u32 = 8192;
+pub(super) const MAX_DIMENSION: u32 = 8192;
 
 /// A frame's delay in ms: as browsers and iOS, delays under 20ms (often
 /// written as 0 by tools that meant "fast") show for 100ms.

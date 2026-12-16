@@ -1,9 +1,10 @@
-//! Animated GIF and WebP for the backends that decode with the `image`
+//! Animated GIF, WebP and optional AVIF for the backends that decode with the `image`
 //! crate (Windows, Linux, GPUI; ImageIO and the system decoders play the
 //! others). WebP needs the feature `animation`: with `animation-gif` alone
 //! [`format`] tells no WebP, and image-webp is not linked.
 //!
-//! [`decode`] reads every frame at the size the view shows it. An
+//! Indexed streams use the container timeline and decode on demand.
+//! For GIF and WebP, [`decode`] reads every frame at the size the view shows it. An
 //! animation whose frames fit [`MAX_CACHED_BYTES`] keeps them all decoded.
 //! A larger one, such as a screen recording shown enlarged, keeps its
 //! encoded bytes and streams: while it plays, a worker decodes its frames in
@@ -27,6 +28,10 @@ use image::{ImageFormat, RgbaImage};
 mod budget;
 mod codecs;
 mod decoder;
+#[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+mod indexed;
+#[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+pub use indexed::Playback;
 mod metadata;
 mod stream;
 
@@ -62,6 +67,8 @@ pub struct Animation<F> {
 enum Store<F> {
     Cached(Vec<F>),
     Streamed(Stream<F>),
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    Indexed(indexed::Indexed<F>),
 }
 
 impl<F: Clone + Send + 'static> Animation<F> {
@@ -82,21 +89,23 @@ impl<F: Clone + Send + 'static> Animation<F> {
         match &self.frames {
             Store::Cached(frames) => frames[index.min(frames.len() - 1)].clone(),
             Store::Streamed(stream) => stream.frame(index % self.delays.len()),
+            #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+            Store::Indexed(indexed) => indexed.frame(index % self.delays.len()),
         }
     }
 
-    /// The frames it keeps decoded: all of them, or none when they stream
-    /// (each frame then lives while it is ahead or shown).
+    /// The complete immutable frame array, empty for streams (including
+    /// indexed sequences that fill individual slots during playback).
     pub fn cached(&self) -> &[F] {
         match &self.frames {
             Store::Cached(frames) => frames,
-            Store::Streamed(_) => &[],
+            _ => &[],
         }
     }
 
     /// True when its frames stream rather than stay decoded.
     pub fn streams(&self) -> bool {
-        matches!(self.frames, Store::Streamed(_))
+        !matches!(self.frames, Store::Cached(_))
     }
 
     /// Frames it holds decoded at most (to count its memory).
@@ -104,6 +113,8 @@ impl<F: Clone + Send + 'static> Animation<F> {
         match &self.frames {
             Store::Cached(frames) => frames.len(),
             Store::Streamed(_) => AHEAD + 2,
+            #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+            Store::Indexed(indexed) => indexed.held_frames(),
         }
     }
 
@@ -113,11 +124,13 @@ impl<F: Clone + Send + 'static> Animation<F> {
         match &self.frames {
             Store::Cached(_) => 0,
             Store::Streamed(stream) => stream.other_bytes(),
+            #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+            Store::Indexed(indexed) => indexed.other_bytes(),
         }
     }
 }
 
-/// Decodes the frames of a GIF or WebP `bytes` ([`format`]), their longest
+/// Decodes the frames of a GIF, WebP or AVIF `bytes` ([`format`]), their longest
 /// side at most `longest` pixels (0: their own), each made what the backend
 /// draws by `convert`. `None` when it is a still WebP. `stream`: an
 /// animation over [`MAX_CACHED_BYTES`] may stream ([`Animation::frame`]);
@@ -129,6 +142,10 @@ pub fn decode<F: Clone + Send + 'static>(
     stream: bool,
     convert: fn(RgbaImage) -> F,
 ) -> Result<Option<Decoded<F>>, String> {
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    if format == ImageFormat::Avif {
+        return codecs::avif::decode(bytes, longest, stream, convert).map(Some);
+    }
     let Some(mut decoder) = open(bytes, format)? else {
         return Ok(None);
     };

@@ -27,6 +27,47 @@ The pinned upstream revision needs a registry release or an approved vendored
 distribution before publishing nsh-core. Do not substitute an unrelated package
 with the same name.
 
+### Indexed AVIF playback
+
+The resource owns the encoded bytes, cumulative container timing and completed
+output frames. Each visible Windows or GTK view owns a cursor. A worker opens
+the indexed codec over shared bytes and seeks through the same decoder interface
+as GIF and WebP. The UI receives only ready frames. A load starts with the
+poster and a metadata scan. Small sequences can fill a shared cache up to two
+frames ahead. Larger sequences decode their target on demand. The stream limits
+are shared with GIF and WebP. The working estimate includes aligned YUV planes,
+eight reference slots, bit depth, alpha, rotation and RGBA conversion. It does
+not measure total process or GPU memory.
+
+GPUI needs a complete frame array and uses the poster if the frames exceed
+48 MiB. Sequences over 600 frames or over the working estimate use the poster
+when it fits. The parser caps sample counts at 65,536. Input can be 8, 10 or
+12 bits. Output is straight RGBA8 before platform conversion. PQ and HLG are
+rejected. ICC transforms, HDR output and high-precision frame transport remain
+outside this feature.
+
+### Independent pixel comparison
+
+Build libavif 1.4.2 separately with `AVIF_LIBYUV=OFF` and
+`AVIF_CODEC_DAV1D=SYSTEM`. The reference uses libavif's scalar color conversion
+to match the Rust converter. Both paths use dav1d for AV1. From the repository
+root, with libavif's pkg-config file available on Linux, run
+
+```sh
+mkdir -p .nsh/avif-reference
+cc scripts/avif-reference.c $(pkg-config --cflags --libs libavif) -o .nsh/avif-reference/ref
+for name in still sequence vfr alpha ten twelve sixty; do
+    .nsh/avif-reference/ref "crates/nsh-core/src/image/animation/fixtures/$name.avif" ".nsh/avif-reference/$name.rgba"
+done
+uv run scripts/avif.py test --locked -p nsh-core --lib --features avif,animation compare_libavif -- --ignored --nocapture
+```
+
+The maximum absolute difference is one code value for each RGB channel and
+zero for alpha. The 24 fps 12-bit and 60 fps 8-bit fixtures are synthetic
+64 × 48 test patterns. The 600-frame startup fixture uses 16 × 16 solid colors
+at 20 ms per frame, and the orientation fixture stores a 20 × 12 canvas with
+a quarter turn. The reference program and fixtures are test inputs only.
+
 ## Image loading
 
 - **Images**: background NSURLSession / file read → ImageIO downsampling decode at the view's pixel size → `NSCache` (purged under memory pressure);

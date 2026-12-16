@@ -43,7 +43,7 @@ impl Codec for ImageDecoder<'_> {
 
 /// The container `bytes` start with, if it may hold an animation this
 /// runtime decodes (a WebP only with the feature `animation`).
-pub fn format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(super) fn format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"GIF8") {
         Some(ImageFormat::Gif)
     } else if cfg!(feature = "animation")

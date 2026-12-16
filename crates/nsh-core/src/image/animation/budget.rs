@@ -1,6 +1,10 @@
 //! Shared stream limits and accounting for worker lifetimes.
+#[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
+#[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+use super::indexed;
 use super::scaled;
 
 /// Frames of an animated image decoded at most (as iOS; longer ones stop
@@ -36,21 +40,35 @@ pub fn working_bytes(natural: (u32, u32), longest: u32) -> Option<usize> {
 }
 
 /// Working memory the running streams take, and how many run.
-static USAGE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+pub(super) static USAGE: Mutex<Usage> = Mutex::new(Usage {
+    bytes: 0,
+    streams: 0,
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    waiting: VecDeque::new(),
+});
+
+pub(super) struct Usage {
+    pub(super) bytes: usize,
+    pub(super) streams: usize,
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    pub(super) waiting: VecDeque<std::sync::Weak<dyn indexed::Job>>,
+}
 
 /// Takes `bytes` of [`MAX_STREAMING_BYTES`] for a worker, if there is room.
 pub(super) fn reserve(bytes: usize) -> bool {
     let mut usage = USAGE.lock().unwrap_or_else(|e| e.into_inner());
-    if usage.1 >= MAX_STREAMS || usage.0 + bytes > MAX_STREAMING_BYTES {
+    if usage.streams >= MAX_STREAMS || usage.bytes + bytes > MAX_STREAMING_BYTES {
         return false;
     }
-    usage.0 += bytes;
-    usage.1 += 1;
+    usage.bytes += bytes;
+    usage.streams += 1;
     true
 }
 
 pub(super) fn release(bytes: usize) {
     let mut usage = USAGE.lock().unwrap_or_else(|e| e.into_inner());
-    usage.0 -= bytes;
-    usage.1 -= 1;
+    usage.bytes -= bytes;
+    usage.streams -= 1;
+    #[cfg(all(feature = "avif", any(windows, target_os = "linux")))]
+    indexed::dispatch(usage);
 }
